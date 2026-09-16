@@ -1,5 +1,6 @@
 import AppHeader from '@/components/app-header'
 import FormActionButton from '@/components/form-action-button'
+import SinglesSelectionToolbar from '@/components/singles-selection-toolbar'
 import { formatCurrencyAmount, normalizeSupportedCurrency } from '@/lib/currency'
 import { getUnreadNotificationsCount } from '@/lib/notifications'
 import { createClient } from '@/lib/supabase/server'
@@ -11,7 +12,11 @@ import {
 import { computeCardValueSignals, getValueSignalBadgeClass } from '@/lib/singles/value-signals'
 import { getCommanderStapleDataByOracleId } from '@/lib/singles/value-signals-data'
 import Link from 'next/link'
-import { backfillSinglesEnrichmentAction, publishAllStagedSinglesAction } from './actions'
+import {
+  backfillSinglesEnrichmentAction,
+  publishAllStagedSinglesAction,
+  publishSelectedSinglesAction,
+} from './actions'
 
 export const dynamic = 'force-dynamic'
 
@@ -57,6 +62,13 @@ type InventoryFilters = {
 const STATUS_FILTER_OPTIONS = ['all', 'staged', 'buy_it_now_live', 'checked_out', 'completed'] as const
 const FINISH_FILTER_OPTIONS = ['all', 'foil', 'nonfoil'] as const
 const WARNING_FILTER_OPTIONS = ['all', 'only', 'clean'] as const
+const SORT_OPTIONS = [
+  { value: 'price_desc', label: 'Price: high to low' },
+  { value: 'price_asc', label: 'Price: low to high' },
+  { value: 'name_asc', label: 'Name: A–Z' },
+  { value: 'name_desc', label: 'Name: Z–A' },
+] as const
+type InventorySort = (typeof SORT_OPTIONS)[number]['value']
 
 function isSingleInventorySchemaMissing(message?: string | null) {
   if (!message) return false
@@ -122,6 +134,40 @@ function parseCardsPerRow(value: string | string[] | undefined) {
   return CARDS_PER_ROW_OPTIONS.includes(parsed as (typeof CARDS_PER_ROW_OPTIONS)[number]) ? parsed : 5
 }
 
+function getInventoryUnitPrice(row: Pick<SingleRow, 'foil' | 'price_usd' | 'price_usd_foil'>) {
+  const price = row.foil
+    ? Number(row.price_usd_foil ?? row.price_usd ?? 0)
+    : Number(row.price_usd ?? row.price_usd_foil ?? 0)
+
+  return Number.isFinite(price) && price > 0 ? price : 0
+}
+
+function compareInventoryRows(
+  left: Pick<SingleRow, 'id' | 'card_name' | 'foil' | 'price_usd' | 'price_usd_foil'>,
+  right: Pick<SingleRow, 'id' | 'card_name' | 'foil' | 'price_usd' | 'price_usd_foil'>,
+  sort: InventorySort
+) {
+  const nameComparison = left.card_name.localeCompare(right.card_name, undefined, {
+    sensitivity: 'base',
+    numeric: true,
+  })
+  const leftPrice = getInventoryUnitPrice(left)
+  const rightPrice = getInventoryUnitPrice(right)
+
+  if (sort === 'name_asc' || sort === 'name_desc') {
+    const directedNameComparison = sort === 'name_asc' ? nameComparison : -nameComparison
+    return directedNameComparison || rightPrice - leftPrice || left.id - right.id
+  }
+
+  // Keep rows without a usable market price at the end in either direction.
+  if ((leftPrice > 0) !== (rightPrice > 0)) {
+    return leftPrice > 0 ? -1 : 1
+  }
+
+  const priceComparison = sort === 'price_asc' ? leftPrice - rightPrice : rightPrice - leftPrice
+  return priceComparison || nameComparison || left.id - right.id
+}
+
 function buildInventoryUrl(params: {
   page?: number
   pageSize: number
@@ -130,6 +176,7 @@ function buildInventoryUrl(params: {
   status: string
   finish: string
   warnings: string
+  sort: InventorySort
 }) {
   const search = new URLSearchParams()
 
@@ -159,6 +206,10 @@ function buildInventoryUrl(params: {
 
   if (params.warnings !== 'all') {
     search.set('warnings', params.warnings)
+  }
+
+  if (params.sort !== 'price_desc') {
+    search.set('sort', params.sort)
   }
 
   const query = search.toString()
@@ -229,6 +280,7 @@ export default async function MySinglesPage({
     finish: normalizeFilterValue(params.finish, FINISH_FILTER_OPTIONS, 'all'),
     warnings: normalizeFilterValue(params.warnings, WARNING_FILTER_OPTIONS, 'all'),
   }
+  const sort = normalizeFilterValue(params.sort, SORT_OPTIONS.map((option) => option.value), 'price_desc')
   const currentUrl = buildInventoryUrl({
     page,
     pageSize,
@@ -237,6 +289,7 @@ export default async function MySinglesPage({
     status: filters.status,
     finish: filters.finish,
     warnings: filters.warnings,
+    sort,
   })
 
   const cardsPerRowClass =
@@ -295,10 +348,12 @@ export default async function MySinglesPage({
   const rangeEnd = rangeStart + pageSize - 1
 
   const summaryFields =
-    'quantity, foil, price_usd, price_usd_foil, import_warning, source_collection_name, source_collection_url, inventory_status'
+    'id, card_name, quantity, foil, price_usd, price_usd_foil, import_warning, source_collection_name, source_collection_url, inventory_status'
   const summaryRows: Array<
     Pick<
       SingleRow,
+      | 'id'
+      | 'card_name'
       | 'quantity'
       | 'foil'
       | 'price_usd'
@@ -329,23 +384,32 @@ export default async function MySinglesPage({
     }
   }
 
-  const { data, error } = await applyInventoryFilters(
-    supabase
+  const sortedRowIds = summaryRows
+    .slice()
+    .sort((left, right) => compareInventoryRows(left, right, sort))
+    .slice(rangeStart, rangeEnd + 1)
+    .map((row) => row.id)
+
+  let rows: SingleRow[] = []
+  if (!schemaMissing && sortedRowIds.length > 0) {
+    const { data, error } = await supabase
       .from('single_inventory_items')
       .select(
         'id, card_name, quantity, foil, condition, language, set_code, set_name, collector_number, oracle_id, released_at, rarity, oracle_text, type_line, keywords, cmc, finishes, inventory_status, image_url, price_usd, price_usd_foil, buy_now_price_usd, buy_now_currency, source_collection_name, source_collection_url, import_warning'
-      ),
-    user.id,
-    filters
-  )
-    .order('id', { ascending: false })
-    .range(rangeStart, rangeEnd)
+      )
+      .eq('user_id', user.id)
+      .in('id', sortedRowIds)
 
-  if (error && !schemaMissing) {
-    return renderErrorState(error.message)
+    if (error) {
+      return renderErrorState(error.message)
+    }
+
+    const rowsById = new Map(((data ?? []) as SingleRow[]).map((row) => [row.id, row]))
+    rows = sortedRowIds.flatMap((id) => {
+      const row = rowsById.get(id)
+      return row ? [row] : []
+    })
   }
-
-  const rows = schemaMissing ? [] : ((data ?? []) as SingleRow[])
   const commanderStaples = await getCommanderStapleDataByOracleId(
     rows.map((row) => row.oracle_id ?? '').filter(Boolean)
   )
@@ -458,13 +522,44 @@ export default async function MySinglesPage({
         {!schemaMissing ? (
           <form method="get" className="mb-3 rounded-2xl border border-white/10 bg-white/5 p-3">
             <div className="flex items-center gap-2">
+              {sort !== 'price_desc' ? <input type="hidden" name="sort" value={sort} /> : null}
               <input type="search" name="q" defaultValue={filters.queryText} aria-label="Search inventory" placeholder="Search cards, sets, or sources…" className="min-w-0 flex-1 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-white outline-none focus:border-emerald-400/40" />
               <button type="submit" className="rounded-xl bg-emerald-400 px-4 py-2 text-sm font-medium text-zinc-950 hover:opacity-90">Apply</button>
-              {filters.queryText || filters.status !== 'all' || filters.finish !== 'all' || filters.warnings !== 'all' || pageSize !== 50 || cardsPerRow !== 5 ? (
+              {filters.queryText || filters.status !== 'all' || filters.finish !== 'all' || filters.warnings !== 'all' || sort !== 'price_desc' || pageSize !== 50 || cardsPerRow !== 5 ? (
                 <Link href="/my-singles" className="rounded-xl px-2 py-2 text-sm text-zinc-300 hover:text-white">Reset</Link>
               ) : null}
             </div>
-            <details className="mt-2">
+            <fieldset className="mt-3">
+              <legend className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">Sort inventory</legend>
+              <div className="flex flex-wrap gap-2">
+                {SORT_OPTIONS.map((option) => (
+                  <Link
+                    key={option.value}
+                    href={buildInventoryUrl({
+                      pageSize,
+                      cardsPerRow,
+                      queryText: filters.queryText,
+                      status: filters.status,
+                      finish: filters.finish,
+                      warnings: filters.warnings,
+                      sort: option.value,
+                    })}
+                    aria-current={sort === option.value ? 'true' : undefined}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                      sort === option.value
+                        ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200'
+                        : 'border-white/10 bg-zinc-950 text-zinc-300 hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    {option.label}
+                  </Link>
+                ))}
+              </div>
+            </fieldset>
+            <details
+              className="mt-2"
+              open={filters.status !== 'all' || filters.finish !== 'all' || filters.warnings !== 'all'}
+            >
               <summary className="w-fit cursor-pointer rounded py-1 text-sm text-zinc-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">
                 Filters & display
                 {filters.status !== 'all' || filters.finish !== 'all' || filters.warnings !== 'all' ? (
@@ -534,7 +629,9 @@ export default async function MySinglesPage({
             </Link>
           </div>
         ) : (
-          <div className="grid gap-4">
+          <form action={publishSelectedSinglesAction} className="grid gap-4">
+            <input type="hidden" name="return_to" value={currentUrl} />
+            <SinglesSelectionToolbar />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-medium text-white">
@@ -553,6 +650,7 @@ export default async function MySinglesPage({
                           status: filters.status,
                           finish: filters.finish,
                           warnings: filters.warnings,
+                          sort,
                         })
                       : currentUrl
                   }
@@ -578,6 +676,7 @@ export default async function MySinglesPage({
                           status: filters.status,
                           finish: filters.finish,
                           warnings: filters.warnings,
+                          sort,
                         })
                       : currentUrl
                   }
@@ -616,6 +715,69 @@ export default async function MySinglesPage({
                 priceUsdFoil: row.price_usd_foil == null ? null : Number(row.price_usd_foil),
                 commanderData: row.oracle_id ? commanderStaples.get(row.oracle_id) ?? null : null,
               })
+              const strongCollectibleSignal = valueSignals.signals.some(
+                (signal) =>
+                  signal.strength === 'strong' &&
+                  (signal.kind === 'set' || signal.kind === 'early_foil')
+              )
+              const demandSignalCount = valueSignals.signals.filter(
+                (signal) => signal.kind === 'playable' || signal.kind === 'commander_staple'
+              ).length
+              const canPublish =
+                row.inventory_status === 'staged' &&
+                unitValue > 0 &&
+                Number(row.quantity ?? 0) > 0
+              const sellCandidate =
+                canPublish &&
+                unitValue >= 2 &&
+                !row.import_warning &&
+                !strongCollectibleSignal
+              const sellScore = unitValue + demandSignalCount * 10
+              const sellGuidance =
+                row.inventory_status !== 'staged'
+                  ? {
+                      label: 'Already in progress',
+                      detail: 'This card is already listed, checked out, or completed.',
+                      className: 'border-white/10 bg-white/5 text-zinc-300',
+                    }
+                  : row.import_warning
+                    ? {
+                        label: 'Fix card data first',
+                        detail: 'Confirm the printing and price before offering this copy.',
+                        className: 'border-amber-400/20 bg-amber-400/10 text-amber-100',
+                      }
+                    : unitValue <= 0
+                      ? {
+                          label: 'Needs a price',
+                          detail: 'Add or refresh market data before deciding whether to list it.',
+                          className: 'border-amber-400/20 bg-amber-400/10 text-amber-100',
+                        }
+                      : strongCollectibleSignal
+                        ? {
+                            label: 'Review recent comps first',
+                            detail: 'A scarce vintage or early-foil signal makes this worth a manual price check.',
+                            className: 'border-fuchsia-400/20 bg-fuchsia-400/10 text-fuchsia-100',
+                          }
+                        : unitValue < 0.5
+                          ? {
+                              label: 'Bulk or bundle',
+                              detail: 'Selling this alone may cost more in time and postage than it returns.',
+                              className: 'border-zinc-400/20 bg-zinc-400/10 text-zinc-200',
+                            }
+                          : unitValue < 2
+                            ? {
+                                label: 'Bundle candidate',
+                                detail: 'Consider grouping it with related cards instead of listing it alone.',
+                                className: 'border-sky-400/20 bg-sky-400/10 text-sky-100',
+                              }
+                            : {
+                                label: demandSignalCount > 0 ? 'Strong sell candidate' : 'Good sell candidate',
+                                detail:
+                                  demandSignalCount > 0
+                                    ? 'Useful card text plus enough unit value should make this easier to move.'
+                                    : 'The unit value is high enough to justify an individual listing.',
+                                className: 'border-emerald-400/20 bg-emerald-400/10 text-emerald-100',
+                              }
 
               return (
                 <article
@@ -645,6 +807,18 @@ export default async function MySinglesPage({
                     <div className="absolute right-4 top-4 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-medium text-emerald-200 backdrop-blur">
                       Qty {Number(row.quantity ?? 0)}
                     </div>
+                    <label className={`absolute bottom-4 left-4 flex items-center gap-2 rounded-full border px-3 py-2 text-xs font-semibold shadow-lg backdrop-blur ${canPublish ? 'cursor-pointer border-white/20 bg-zinc-950/85 text-white' : 'cursor-not-allowed border-white/10 bg-zinc-950/70 text-zinc-500'}`}>
+                      <input
+                        type="checkbox"
+                        name="item_ids"
+                        value={row.id}
+                        disabled={!canPublish}
+                        data-sell-candidate={sellCandidate ? 'true' : 'false'}
+                        data-sell-score={sellScore}
+                        className="size-4 accent-emerald-400"
+                      />
+                      {canPublish ? 'Select to sell' : 'Not selectable'}
+                    </label>
                   </div>
 
                   <div className="space-y-4 p-5">
@@ -685,6 +859,11 @@ export default async function MySinglesPage({
 
                     <div className="rounded-2xl border border-white/10 bg-black/20 px-4 py-3 text-xs text-zinc-400">
                       {getSingleInventoryStatusDescription(row.inventory_status)}
+                    </div>
+
+                    <div className={`rounded-2xl border px-4 py-3 ${sellGuidance.className}`}>
+                      <div className="text-xs font-semibold">{sellGuidance.label}</div>
+                      <div className="mt-1 text-xs leading-5 opacity-80">{sellGuidance.detail}</div>
                     </div>
 
                     <div className="rounded-2xl border border-white/10 bg-black/20 p-4">
@@ -768,7 +947,7 @@ export default async function MySinglesPage({
               )
             })}
             </div>
-          </div>
+          </form>
         )}
       </section>
     </main>

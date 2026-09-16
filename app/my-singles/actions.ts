@@ -184,6 +184,81 @@ function normalizeUsdAmount(value: number) {
   return Number(value.toFixed(2))
 }
 
+function buildPublishRows(rows: PublishCandidate[]) {
+  return rows.flatMap((row) => {
+    const quantity = Math.max(0, Math.floor(Number(row.quantity ?? 0)))
+    const rawDerivedPrice = row.buy_now_price_usd
+      ? Number(row.buy_now_price_usd)
+      : row.foil
+        ? Number(row.price_usd_foil ?? row.price_usd ?? 0)
+        : Number(row.price_usd ?? row.price_usd_foil ?? 0)
+    const derivedPrice = Number.isFinite(rawDerivedPrice)
+      ? normalizeUsdAmount(rawDerivedPrice)
+      : 0
+
+    if (quantity <= 0 || derivedPrice <= 0) {
+      return []
+    }
+
+    return [
+      {
+        id: row.id,
+        user_id: row.user_id,
+        inventory_status: 'buy_it_now_live',
+        buy_now_price_usd: normalizeUsdAmount(Number(row.buy_now_price_usd ?? derivedPrice)),
+        buy_now_currency: row.buy_now_currency ?? 'USD',
+        marketplace_visible: true,
+        marketplace_status: 'active',
+        marketplace_quantity_available: quantity,
+        marketplace_price_usd: derivedPrice,
+        marketplace_currency: row.buy_now_currency ?? 'USD',
+        updated_at: new Date().toISOString(),
+      },
+    ]
+  })
+}
+
+async function publishCandidateRows(supabase: any, userId: string, rows: PublishCandidate[]) {
+  const publishRows = buildPublishRows(rows)
+
+  for (const batch of chunkArray(publishRows, 25)) {
+    const results = await Promise.all(
+      batch.map(({ id, user_id: _userId, ...payload }) =>
+        supabase
+          .from('single_inventory_items')
+          .update(payload)
+          .eq('id', id)
+          .eq('user_id', userId)
+      )
+    )
+
+    const failedUpdate = results.find((result) => result.error)
+    if (failedUpdate?.error) {
+      throw new Error(failedUpdate.error.message)
+    }
+  }
+
+  // Award Spark (engagement points) for each newly-listed item. Idempotent per
+  // listing id, so re-publishing the same item never re-awards. Best-effort: a
+  // points failure must not fail the publish, so swallow per-award errors.
+  const listItemPoints = engagementPointsFor('list_item')
+  for (const awardBatch of chunkArray(publishRows, 25)) {
+    await Promise.allSettled(
+      awardBatch.map((row) =>
+        awardEngagementPoints(supabase, {
+          userId,
+          amount: listItemPoints,
+          reason: 'list_item',
+          sourceType: 'single_listing',
+          sourceId: String(row.id),
+        })
+      )
+    )
+  }
+
+  return publishRows.length
+}
+
 export async function backfillSinglesEnrichmentAction(formData: FormData) {
   const { supabase, user } = await requireSignedInUser()
   const returnTo = String(formData.get('return_to') || '/my-singles').trim() || '/my-singles'
@@ -371,70 +446,8 @@ export async function publishAllStagedSinglesAction(formData: FormData) {
 
   try {
     const rows = await fetchAllPublishCandidates(supabase, user.id)
-    const publishRows = rows.flatMap((row) => {
-      const quantity = Math.max(0, Math.floor(Number(row.quantity ?? 0)))
-      const rawDerivedPrice = row.buy_now_price_usd
-        ? Number(row.buy_now_price_usd)
-        : row.foil
-          ? Number(row.price_usd_foil ?? row.price_usd ?? 0)
-          : Number(row.price_usd ?? row.price_usd_foil ?? 0)
-      const derivedPrice = Number.isFinite(rawDerivedPrice)
-        ? normalizeUsdAmount(rawDerivedPrice)
-        : 0
-
-      if (quantity <= 0 || derivedPrice <= 0) {
-        return []
-      }
-
-      const now = new Date().toISOString()
-
-      return [
-        {
-          id: row.id,
-          user_id: row.user_id,
-          inventory_status: 'buy_it_now_live',
-          buy_now_price_usd: normalizeUsdAmount(Number(row.buy_now_price_usd ?? derivedPrice)),
-          buy_now_currency: row.buy_now_currency ?? 'USD',
-          marketplace_visible: true,
-          marketplace_status: 'active',
-          marketplace_quantity_available: quantity,
-          marketplace_price_usd: derivedPrice,
-          marketplace_currency: row.buy_now_currency ?? 'USD',
-          updated_at: now,
-        },
-      ]
-    })
-
-    const publishCount = publishRows.length
+    const publishCount = await publishCandidateRows(supabase, user.id, rows)
     const publishSkipped = rows.length - publishCount
-
-    for (const batch of chunkArray(publishRows, 500)) {
-      const result = await supabase.from('single_inventory_items').upsert(batch, {
-        onConflict: 'id',
-      })
-
-      if (result.error) {
-        throw new Error(result.error.message)
-      }
-    }
-
-    // Award Spark (engagement points) for each newly-listed item. Idempotent per
-    // listing id, so re-publishing the same item never re-awards. Best-effort: a
-    // points failure must not fail the publish, so swallow per-award errors.
-    const listItemPoints = engagementPointsFor('list_item')
-    for (const awardBatch of chunkArray(publishRows, 25)) {
-      await Promise.allSettled(
-        awardBatch.map((row) =>
-          awardEngagementPoints(supabase, {
-            userId: user.id,
-            amount: listItemPoints,
-            reason: 'list_item',
-            sourceType: 'single_listing',
-            sourceId: String(row.id),
-          })
-        )
-      )
-    }
 
     redirect(
       buildRedirectUrl(returnTo, {
@@ -448,6 +461,55 @@ export async function publishAllStagedSinglesAction(formData: FormData) {
     }
 
     const message = error instanceof Error ? error.message : 'Publishing staged singles failed.'
+    const friendlyMessage = isSinglesMarketplaceSchemaMissing(message)
+      ? 'Run docs/sql/singles-marketplace-orders.sql before publishing singles to the marketplace.'
+      : isSingleImportSchemaMissing(message)
+        ? 'Singles inventory tables are not set up in Supabase yet.'
+        : message.slice(0, 180)
+
+    redirect(buildRedirectUrl(returnTo, { actionError: friendlyMessage }))
+  }
+}
+
+export async function publishSelectedSinglesAction(formData: FormData) {
+  const { supabase, user } = await requireSignedInUser()
+  const returnTo = String(formData.get('return_to') || '/my-singles').trim() || '/my-singles'
+  const selectedIds = Array.from(
+    new Set(
+      formData
+        .getAll('item_ids')
+        .map((value) => Number(value))
+        .filter((value) => Number.isSafeInteger(value) && value > 0)
+    )
+  ).slice(0, 150)
+
+  try {
+    if (selectedIds.length === 0) {
+      throw new Error('Choose at least one staged, priced card before publishing.')
+    }
+
+    const { data, error } = await supabase
+      .from('single_inventory_items')
+      .select('id, user_id, quantity, foil, price_usd, price_usd_foil, buy_now_price_usd, buy_now_currency')
+      .eq('user_id', user.id)
+      .eq('inventory_status', 'staged')
+      .in('id', selectedIds)
+
+    if (error) {
+      throw new Error(error.message)
+    }
+
+    const rows = (data ?? []) as PublishCandidate[]
+    const publishCount = await publishCandidateRows(supabase, user.id, rows)
+    const publishSkipped = selectedIds.length - publishCount
+
+    redirect(buildRedirectUrl(returnTo, { publishCount, publishSkipped }))
+  } catch (error) {
+    if (isRedirectError(error)) {
+      throw error
+    }
+
+    const message = error instanceof Error ? error.message : 'Publishing selected singles failed.'
     const friendlyMessage = isSinglesMarketplaceSchemaMissing(message)
       ? 'Run docs/sql/singles-marketplace-orders.sql before publishing singles to the marketplace.'
       : isSingleImportSchemaMissing(message)
