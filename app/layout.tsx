@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { ActionFeedback } from '@/components/action-feedback'
-import { AnalyticsConsentGate } from '@/components/analytics-consent'
-import { SupportFab } from '@/components/support-fab'
+import { MarketplaceExtras } from '@/components/marketplace-extras'
+
 import { Toaster } from '@/components/ui/sonner'
 import { getSiteUrl } from '@/lib/site'
 import './globals.css'
@@ -10,8 +10,8 @@ const siteUrl = getSiteUrl()
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
-  title: 'Mythiverse Exchange - Deck Trading, Pricing, And Trust For Paper Magic',
-  description: 'Import decks, estimate value, compare inventory, and use Deck Swap for safer deck-for-deck trading.',
+  title: 'Mythivex Card Show | MTG Sommelier',
+  description: 'Shop Mythivex Magic singles online or at the show. Save your basket and continue at home.',
   alternates: {
     canonical: '/',
   },
@@ -19,16 +19,16 @@ export const metadata: Metadata = {
   openGraph: {
     type: 'website',
     url: siteUrl,
-    siteName: 'Mythiverse Exchange',
-    title: 'Mythiverse Exchange - Deck Trading, Pricing, And Trust For Paper Magic',
+    siteName: 'Mythivex',
+    title: 'Mythivex Card Show | MTG Sommelier',
     description:
-      'Import decks, estimate value, compare inventory, and use Deck Swap for safer deck-for-deck trading.',
+      'Shop Mythivex Magic singles online or at the show. Save your basket and continue at home.',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Mythiverse Exchange - Deck Trading, Pricing, And Trust For Paper Magic',
+    title: 'Mythivex Card Show | MTG Sommelier',
     description:
-      'Import decks, estimate value, compare inventory, and use Deck Swap for safer deck-for-deck trading.',
+      'Shop Mythivex Magic singles online or at the show. Save your basket and continue at home.',
   },
   icons: {
     icon: [
@@ -62,8 +62,7 @@ export default function RootLayout({
         </div>
         <ActionFeedback />
         <Toaster richColors position="top-right" />
-        <AnalyticsConsentGate />
-        <SupportFab />
+        <MarketplaceExtras />
       </body>
     </html>
   )

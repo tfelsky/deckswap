@@ -1,0 +1,39 @@
+.launch{min-height:100svh;background:radial-gradient(ellipse at 76% 47%,#392849,transparent 47%),#121019;color:#fff7eb;display:flex;flex-direction:column;padding:0 max(6vw,(100vw - 1220px)/2);font-family:Arial,sans-serif}
+.launch header,.launch footer,.launch main{display:flex;align-items:center;justify-content:space-between}
+.launch header{padding:25px 0;border-bottom:1px solid #ffffff26;font-size:14px}
+.launch strong{font: bold 26px Georgia;color:#f6d699}
+.launch a:hover{text-decoration:underline}
+.launch main{flex:1;padding:56px 0;gap:24px}
+.launch main>div{max-width:530px}
+.launch .kicker,.launch label{font-size:12px;color:#efcf99;letter-spacing:.15em;text-transform:uppercase;font-weight:bold}
+.launch h1{font:normal clamp(72px,7.6vw,114px)/.94 Georgia;letter-spacing:-.058em;margin:24px 0}
+.launch em{color:#f6d699}
+.launch p{font-size:18px;color:#d1cbd8;line-height:1.6;max-width:46ch}
+.launch img{width:46%;height:auto}
+.launch form{margin-top:34px}
+.launch form>div{display:flex;gap:10px;margin:9px 0}
+.launch input,.launch button{border-radius:9px;padding:15px 20px}
+.launch input{min-width:0;flex:1;color:white;border:1px solid #867691;background:#211d2b;text-transform:uppercase;letter-spacing:.12em}
+.launch input::placeholder{text-transform:none;letter-spacing:normal;color:#bfb7ca}
+.launch button{font-weight:bold;cursor:pointer;color:#201724;background:#f6d699}
+.launch button:hover{background:#ffeac5}
+.launch [role=alert]{color:#ffbcb0}
+.launch small,.launch footer{color:#bbb3c6;font-size:14px}
+.launch footer{padding:24px 0;border-top:1px solid #ffffff26;gap:12px;flex-wrap:wrap}
+.launch footer span:before{content:'✦';margin-right:10px;color:#efcf99}
+@media(max-width:800px){
+.launch main{flex-direction:column;padding:38px 0 16px;align-items:start}
+.launch img{width:68%;max-width:320px;align-self:center}
+.launch header{padding:18px 0;font-size:13px}
+.launch strong{font-size:22px}
+.launch p{font-size:16px}
+.launch form{margin-top:24px}
+.launch input,.launch button{padding:14px 11px}
+.launch .kicker{font-size:10px}
+.launch footer{flex-direction:column;align-items:start}
+}
+@media(max-width:370px){.launch form>div{flex-direction:column}}
+.launch .shopNow{background:#f6d699;color:#201724;display:inline-block;font-weight:700;padding:16px 30px;border-radius:9px;margin:26px 0 18px}
+.launch .shopNow:hover{background:#ffeac5;text-decoration:none}
+.launch summary{cursor:pointer;color:#e2d9ee;font-size:15px;padding:8px 0}
+.launch details form{margin-top:12px}
